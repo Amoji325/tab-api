@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..auth import current_user, new_token
@@ -18,7 +19,11 @@ def sign_up(body: UserCreate, db: Session = Depends(get_db)):
     token, token_hash = new_token()
     user = User(name=body.name, email=email, token_hash=token_hash)
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:  # someone else took this email between the check and the commit
+        db.rollback()
+        raise HTTPException(409, "email already registered")
     return UserWithToken(id=user.id, name=user.name, email=user.email, token=token)
 
 

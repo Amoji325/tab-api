@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy import func, select, union_all
 from sqlalchemy.orm import Session, selectinload
 
@@ -99,13 +99,13 @@ def add_expense(group_id: int, body: ExpenseCreate, request: Request,
 
 
 @router.get("/{group_id}/expenses", response_model=list[ExpenseOut])
-def list_expenses(group_id: int, limit: int = 50, offset: int = 0,
+def list_expenses(group_id: int, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
                   user: User = Depends(current_user), db: Session = Depends(get_db)):
     require_member(db, group_id, user)
     rows = db.scalars(select(Expense).where(Expense.group_id == group_id)
                       .options(selectinload(Expense.shares))
                       .order_by(Expense.created_at.desc(), Expense.id.desc())
-                      .limit(min(limit, 200)).offset(offset))
+                      .limit(limit).offset(offset))
     return [_expense_out(e) for e in rows]
 
 

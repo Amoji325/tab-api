@@ -49,15 +49,41 @@ curl -s -XPOST localhost:8000/groups -H "authorization: Bearer $TOKEN" \
   -H 'content-type: application/json' -d '{"name":"Apartment 4B"}'
 ```
 
+## Put it online for free
+
+The API runs on [Render](https://render.com) and the database on [Neon](https://neon.com),
+both on their free plans.
+
+1. In Neon, create a project in AWS US East (N. Virginia) and copy its connection string.
+2. Open <https://render.com/deploy?repo=https://github.com/Amoji325/tab-api>. Render reads
+   `render.yaml` and asks for `DATABASE_URL`: paste the Neon string there, as is.
+3. When the deploy finishes, open the service's URL. It redirects to the interactive docs.
+
+What free means here: the service sleeps after 15 minutes without traffic, so the first visit
+after that takes about a minute. After the first deploy, new commits go live only if CI passes.
+
+Choices made for public hosting:
+
+- `/live` answers without touching the database, so Render's health checks don't keep Neon awake.
+  `/health` checks the database too.
+- Tokens are blanked out of the logs. WebSocket clients have to send theirs in the URL, which
+  the server would otherwise log.
+- Bad input (negative page sizes, ids too big for the column, `NaN` shares) gets a 422, not a 500.
+- With no `REDIS_URL` set, live events use the in-memory bus. That is correct for one server;
+  running two or more needs Redis.
+
+Known gap: there is no rate limiting or email verification, so treat a public copy as a demo.
+
 ## Tests
 
-217 tests, run in CI against real PostgreSQL and Redis containers:
+232 tests (200 of them are one property checked on random groups), run in CI against real PostgreSQL and Redis containers:
 
 - Splitting rules and rounding
 - 200 randomized groups checking that the settle-up plan zeroes every balance with at most n − 1 payments
 - The full API flow, validation and access control
 - Idempotent retries, including 8 identical requests sent concurrently
 - WebSocket delivery through both the in-memory bus and Redis
+- Hosting: database URL formats, bad input, and tokens hidden from logs
 
 ```bash
 pip install -r requirements-dev.txt
@@ -68,5 +94,6 @@ pytest -q
 ## Next steps
 
 - Alembic migrations instead of `create_all`
-- Deploy (Render, Fly.io or AWS ECS) and a small React Native client
+- Rate limiting on sign-up
+- A small web or React Native client
 - Recurring expenses (rent) and multi-currency

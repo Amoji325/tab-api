@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, FiniteFloat, model_validator
 
 
 class UserCreate(BaseModel):
@@ -41,7 +41,7 @@ class ExpenseCreate(BaseModel):
     split_type: Literal["equal", "exact", "percent"] = "equal"
     # equal: list of user ids. exact: {user_id: cents}. percent: {user_id: percent}.
     participants: list[int] | None = None
-    shares: dict[int, float] | None = None
+    shares: dict[int, FiniteFloat] | None = None
 
     @model_validator(mode="after")
     def check_split_fields(self):
