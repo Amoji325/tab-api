@@ -4,6 +4,9 @@ A REST and WebSocket API for splitting group expenses: roommates, trips, club ev
 Log who paid for what, see who owes whom, and get the shortest list of payments that
 settles everyone up.
 
+**Try it live:** <https://tab-api-tv3k.onrender.com> opens the interactive docs. It runs on a free
+plan, so the first visit after a quiet spell can take about a minute to load.
+
 **Stack:** Python, FastAPI, SQLAlchemy 2.0, PostgreSQL, Redis pub/sub, WebSockets, Docker, GitHub Actions
 
 ## What's interesting in here
