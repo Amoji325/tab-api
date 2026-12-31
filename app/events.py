@@ -13,6 +13,8 @@ import json
 from collections import defaultdict
 from collections.abc import AsyncIterator
 
+import anyio
+
 
 def channel(group_id: int) -> str:
     return f"group:{group_id}"
@@ -75,8 +77,9 @@ class RedisBus:
                     if message["type"] == "message":
                         yield message["data"].decode()
             finally:
-                await pubsub.unsubscribe(channel(group_id))
-                await pubsub.aclose()
+                with anyio.CancelScope(shield=True):  # hang up properly even when cancelled
+                    await pubsub.unsubscribe(channel(group_id))
+                    await pubsub.aclose()
         return messages()
 
 

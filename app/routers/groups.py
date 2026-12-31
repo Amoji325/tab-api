@@ -1,6 +1,7 @@
-import asyncio
+from contextlib import suppress
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, WebSocket
+import anyio
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from sqlalchemy import func, select, union_all
 from sqlalchemy.orm import Session, selectinload
 
@@ -219,21 +220,25 @@ async def group_events(websocket: WebSocket, group_id: int, token: str | None = 
     messages = await websocket.app.state.bus.subscribe(group_id)
     await websocket.accept()
 
-    async def send_events():
-        async for message in messages:
-            await websocket.send_text(message)
-
-    async def wait_for_disconnect():
-        while True:
-            await websocket.receive_text()  # raises WebSocketDisconnect when the client leaves
-
-    # Run both and stop when either ends. Without the second task, a closed tab
-    # would keep its listener in memory until the group's next event.
-    tasks = [asyncio.create_task(send_events()), asyncio.create_task(wait_for_disconnect())]
+    # Run two jobs side by side; whichever ends first stops the other. Without the
+    # second one, a closed tab would keep its listener in memory until the group's
+    # next event.
     try:
-        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        async with anyio.create_task_group() as jobs:
+            async def send_events():
+                with suppress(WebSocketDisconnect):
+                    async for message in messages:
+                        await websocket.send_text(message)
+                jobs.cancel_scope.cancel()
+
+            async def wait_for_disconnect():
+                with suppress(WebSocketDisconnect):
+                    while True:
+                        await websocket.receive_text()
+                jobs.cancel_scope.cancel()
+
+            jobs.start_soon(send_events)
+            jobs.start_soon(wait_for_disconnect)
     finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        await messages.aclose()
+        with anyio.CancelScope(shield=True):  # finish tidying up even if we're being cancelled
+            await messages.aclose()
