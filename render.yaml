@@ -1,0 +1,14 @@
+# Render reads this file to create the service. The database lives on Neon, because
+# Render's free PostgreSQL is deleted 30 days after it's created.
+services:
+  - type: web
+    name: tab-api
+    runtime: docker
+    plan: free
+    region: virginia
+    healthCheckPath: /live
+    autoDeployTrigger: checksPass # only deploy commits that pass CI
+    envVars:
+      - key: DATABASE_URL
+        sync: false # Render asks for this once; never commit it
+      # REDIS_URL is left unset: one server can use the in-memory event bus.
