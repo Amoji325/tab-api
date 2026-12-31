@@ -2,13 +2,28 @@
 import logging
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.logs import RedactTokens
+from app.main import add_home_page
 
 
-def test_home_page_goes_to_the_docs(client):
-    r = client.get("/", follow_redirects=False)
+def test_home_page_is_the_web_app_when_it_is_built(tmp_path):
+    (tmp_path / "index.html").write_text("<h1>Tab</h1>")
+    site = FastAPI()
+    site.get("/live")(lambda: {"status": "ok"})
+    add_home_page(site, tmp_path)
+    c = TestClient(site)
+    assert "<h1>Tab</h1>" in c.get("/").text
+    assert c.get("/live").json() == {"status": "ok"}  # the API still answers
+
+
+def test_home_page_goes_to_the_docs_without_a_build(tmp_path):
+    site = FastAPI()
+    add_home_page(site, tmp_path)
+    r = TestClient(site).get("/", follow_redirects=False)
     assert r.status_code == 307 and r.headers["location"] == "/docs"
 
 

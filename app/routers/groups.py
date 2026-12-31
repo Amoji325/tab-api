@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+import asyncio
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, WebSocket
 from sqlalchemy import func, select, union_all
 from sqlalchemy.orm import Session, selectinload
 
@@ -109,6 +111,29 @@ def list_expenses(group_id: int, limit: int = Query(50, ge=1, le=200), offset: i
     return [_expense_out(e) for e in rows]
 
 
+@router.delete("/{group_id}/expenses/{expense_id}", status_code=204)
+def delete_expense(group_id: int, expense_id: int, request: Request,
+                   user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Remove an expense and its shares, for example after a typo."""
+    require_member(db, group_id, user)
+    expense = db.scalar(select(Expense).where(Expense.id == expense_id, Expense.group_id == group_id))
+    if expense is None:
+        raise HTTPException(404, "expense not found")
+    db.delete(expense)
+    db.commit()
+    request.app.state.bus.publish(group_id, {"type": "expense_deleted", "expense_id": expense_id})
+
+
+@router.get("/{group_id}/settlements", response_model=list[SettlementOut])
+def list_settlements(group_id: int, limit: int = Query(50, ge=1, le=200), offset: int = Query(0, ge=0),
+                     user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Payments already made, newest first."""
+    require_member(db, group_id, user)
+    return db.scalars(select(Settlement).where(Settlement.group_id == group_id)
+                      .order_by(Settlement.created_at.desc(), Settlement.id.desc())
+                      .limit(limit).offset(offset)).all()
+
+
 @router.post("/{group_id}/settlements", response_model=SettlementOut, status_code=201)
 def record_settlement(group_id: int, body: SettlementCreate, request: Request,
                       idempotency_key: str | None = Header(default=None, max_length=100),
@@ -132,6 +157,19 @@ def record_settlement(group_id: int, body: SettlementCreate, request: Request,
         return stored
     request.app.state.bus.publish(group_id, {"type": "settlement_added", "settlement": out.model_dump(mode="json")})
     return out
+
+
+@router.delete("/{group_id}/settlements/{settlement_id}", status_code=204)
+def delete_settlement(group_id: int, settlement_id: int, request: Request,
+                      user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """Undo a payment that was recorded by mistake."""
+    require_member(db, group_id, user)
+    s = db.scalar(select(Settlement).where(Settlement.id == settlement_id, Settlement.group_id == group_id))
+    if s is None:
+        raise HTTPException(404, "payment not found")
+    db.delete(s)
+    db.commit()
+    request.app.state.bus.publish(group_id, {"type": "settlement_deleted", "settlement_id": settlement_id})
 
 
 def compute_balances(db: Session, group_id: int) -> dict[int, int]:
@@ -180,8 +218,22 @@ async def group_events(websocket: WebSocket, group_id: int, token: str | None = 
     # connected is guaranteed to reach it.
     messages = await websocket.app.state.bus.subscribe(group_id)
     await websocket.accept()
-    try:
+
+    async def send_events():
         async for message in messages:
             await websocket.send_text(message)
-    except WebSocketDisconnect:
-        pass
+
+    async def wait_for_disconnect():
+        while True:
+            await websocket.receive_text()  # raises WebSocketDisconnect when the client leaves
+
+    # Run both and stop when either ends. Without the second task, a closed tab
+    # would keep its listener in memory until the group's next event.
+    tasks = [asyncio.create_task(send_events()), asyncio.create_task(wait_for_disconnect())]
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await messages.aclose()

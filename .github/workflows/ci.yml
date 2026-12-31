@@ -35,5 +35,13 @@ jobs:
         run: pytest -q -k websocket
         env:
           REDIS_URL: redis://localhost:6379/0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Web app (unit tests, type check, build)
+        working-directory: frontend
+        run: npm ci && npm test && npm run build
       - name: Docker image builds
         run: docker build -t tab-api .

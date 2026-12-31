@@ -1,9 +1,11 @@
 import asyncio
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import text
 from sqlalchemy.exc import DataError
 
@@ -23,9 +25,11 @@ async def lifespan(app: FastAPI):
     yield
 
 
-DESCRIPTION = """Split group expenses and settle up in as few payments as possible.
+DESCRIPTION = """Split group expenses and settle up in just a few payments.
 
-**Try it:** run `POST /users` to get a token, click **Authorize** and paste it in, then create a group.
+This page is the reference for developers. For the app itself, go to the [home page](/).
+
+**Try a call:** run `POST /users` to get a token, click **Authorize** and paste it in, then create a group.
 Sign up a second made-up person to have someone to split with.
 
 This is a public demo. Use made-up names and emails, because data can be wiped at any time.
@@ -52,11 +56,6 @@ def value_not_storable(request: Request, exc: DataError):
     return JSONResponse({"detail": "a value is out of range or can't be stored"}, status_code=422)
 
 
-@app.get("/", include_in_schema=False)
-def root():
-    return RedirectResponse("/docs")
-
-
 @app.get("/live", tags=["ops"])
 def live():
     """Is the process up? The host polls this. It skips the database on purpose:
@@ -71,3 +70,18 @@ def health():
     with engine.connect() as conn:
         conn.execute(text("select 1"))
     return {"status": "ok"}
+
+
+WEB_DIR = Path(__file__).parent / "web"  # built from frontend/ (see the Dockerfile)
+
+
+def add_home_page(app: FastAPI, web_dir: Path) -> None:
+    """Serve the web app at /. Without a build, as in the API tests, / leads to
+    the docs instead. Call this last: the mount catches every path left over."""
+    if (web_dir / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=web_dir, html=True), name="web")
+    else:
+        app.add_api_route("/", lambda: RedirectResponse("/docs"), include_in_schema=False)
+
+
+add_home_page(app, WEB_DIR)

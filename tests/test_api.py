@@ -1,5 +1,11 @@
 import json
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+import uvicorn
+from websockets.sync.client import connect
 
 
 def balances(client, gid, headers):
@@ -125,3 +131,66 @@ def test_websocket_rejects_outsider(client, trio, make_user):
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect(f"/groups/{gid}/ws?token={token}") as ws:
             ws.receive_text()
+
+
+def test_delete_expense_undoes_it(client, trio, make_user):
+    gid, (a_id, a), (b_id, b), _ = trio
+    e = client.post(f"/groups/{gid}/expenses", headers=a, json={
+        "description": "Typo", "amount_cents": 9000, "paid_by": a_id, "participants": [a_id, b_id]}).json()
+    _, outsider = make_user("Zed")
+    assert client.delete(f"/groups/{gid}/expenses/{e['id']}", headers=outsider).status_code == 404
+    assert client.delete(f"/groups/{gid}/expenses/{e['id']}", headers=b).status_code == 204
+    assert client.delete(f"/groups/{gid}/expenses/{e['id']}", headers=b).status_code == 404
+    assert client.get(f"/groups/{gid}/expenses", headers=a).json() == []
+    assert all(m["net_cents"] == 0 for m in client.get(f"/groups/{gid}/balances", headers=a).json())
+
+
+def test_payments_can_be_listed_and_undone(client, trio):
+    gid, (a_id, a), (b_id, b), _ = trio
+    client.post(f"/groups/{gid}/expenses", headers=a, json={
+        "description": "Dinner", "amount_cents": 4000, "paid_by": a_id, "participants": [a_id, b_id]})
+    before = client.get(f"/groups/{gid}/balances", headers=a).json()
+    p = client.post(f"/groups/{gid}/settlements", headers=b, json={
+        "from_user": b_id, "to_user": a_id, "amount_cents": 2000}).json()
+    assert [x["id"] for x in client.get(f"/groups/{gid}/settlements", headers=a).json()] == [p["id"]]
+    assert client.delete(f"/groups/{gid}/settlements/{p['id']}", headers=a).status_code == 204
+    assert client.get(f"/groups/{gid}/settlements", headers=a).json() == []
+    assert client.get(f"/groups/{gid}/balances", headers=a).json() == before
+
+
+def test_cannot_delete_through_another_group(client, trio):
+    gid, (a_id, a), *_ = trio
+    e = client.post(f"/groups/{gid}/expenses", headers=a, json={
+        "description": "Rent", "amount_cents": 100, "paid_by": a_id, "participants": [a_id]}).json()
+    other = client.post("/groups", json={"name": "Other"}, headers=a).json()["id"]
+    assert client.delete(f"/groups/{other}/expenses/{e['id']}", headers=a).status_code == 404
+
+
+def test_closed_connections_do_not_pile_up(client, trio):
+    """Uses a real server, because the test client tidies up in a way real servers don't."""
+    bus = client.app.state.bus
+    if not hasattr(bus, "_subs"):
+        pytest.skip("only the in-memory bus keeps its listeners in this process")
+    gid, (_, a), *_ = trio
+    token = a["Authorization"].removeprefix("Bearer ")
+    server = uvicorn.Server(uvicorn.Config(client.app, port=0, lifespan="off", log_level="warning",
+                                           timeout_graceful_shutdown=2))
+    thread = threading.Thread(target=server.run)
+    thread.start()
+    try:
+        assert wait_until(lambda: server.started)
+        port = server.servers[0].sockets[0].getsockname()[1]
+        for _ in range(3):
+            with connect(f"ws://127.0.0.1:{port}/groups/{gid}/ws?token={token}", proxy=None):
+                assert wait_until(lambda: bus._subs[gid])
+        assert wait_until(lambda: not bus._subs[gid])
+    finally:
+        server.should_exit = True
+        thread.join(timeout=10)
+
+
+def wait_until(condition, seconds=3):
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return condition()
